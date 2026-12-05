@@ -1,5 +1,5 @@
 //! The hardened sandbox container and the health probe.
-use rand::RngCore;
+use rand::TryRngCore;
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
@@ -12,7 +12,7 @@ pub const IMAGE: &str = "devicedock-sandbox:local";
 
 pub fn random_hex() -> String {
     let mut b = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    rand::rngs::OsRng.try_fill_bytes(&mut b).expect("the OS random number generator failed");
     hex::encode(b)
 }
 

@@ -15,12 +15,12 @@ path = "src/main.rs"
 # compile, the missing feature is probably the reason: add it here.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "signal", "sync", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
-rand = { version = "0.8", default-features = false, features = ["std", "getrandom"] }
+rand = { version = "0.9", default-features = false, features = ["os_rng"] }
 hex = "0.4"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
