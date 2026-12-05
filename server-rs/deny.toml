@@ -1,0 +1,48 @@
+# cargo-deny (https://embarkstudios.github.io/cargo-deny/): `cargo deny check` in server-rs, run in CI (backend.yml).
+# Checks the dependencies in Cargo.lock for known vulnerabilities (RustSec), licences, banned or duplicated crates,
+# and that every crate comes from crates.io.
+
+[graph]
+# Only the targets that are built and released (backend.yml); crates for other platforms (Windows, WASI) are never
+# compiled into DeviceDock.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+
+[advisories]
+# The RustSec advisory database (https://rustsec.org). Vulnerabilities, unmaintained and unsound crates are errors.
+# An advisory may be ignored only with a written reason, for example
+# { id = "RUSTSEC-YYYY-NNNN", reason = "only reachable through X, which DeviceDock does not use; tracked in #N" }.
+ignore = []
+# A yanked version in Cargo.lock is usually yanked for a reason: update it.
+yanked = "deny"
+
+[licenses]
+# The licences the dependency tree needs today (`cargo deny list`). A crate offered under several licences
+# ("MIT OR Apache-2.0") needs only one of them here. A new licence is a decision: add it on purpose.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause", # subtle, matchit (with MIT), DeviceDock itself
+    "MIT",
+    "MPL-2.0",      # option-ext (portable-pty -> shellexpand -> dirs); file-level copyleft, used unmodified
+    "Unicode-3.0",  # unicode-ident's Unicode tables
+    "Zlib",         # foldhash (hashbrown)
+]
+confidence-threshold = 0.8
+
+[bans]
+# Two versions of one crate build twice; worth reducing, but not an error.
+multiple-versions = "warn"
+# `*` version requirements would let any version in.
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+# Only crates.io: no other registries and no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
