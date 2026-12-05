@@ -235,6 +235,8 @@ Serial is not affected.
 ## What is safe, and what is not
 
 - The sandbox never sees your USB ports, your home folder, your Mac/Linux logins or the Docker socket.
+- On a Mac, Docker's own VM usually sees your whole home folder. `devicedock vm on` runs the sandbox in a VM of its
+  own that sees only the folders you share (needs Colima; see README "Dedicated VM").
 - It reaches **only** what you share, and only while you share it.
 - A **shared debug probe is powerful**: it can erase the chip and change its protection settings, which can lock some
   chips permanently. Share a probe only for boards you are willing to reflash.

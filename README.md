@@ -52,7 +52,7 @@ please open an issue with what worked and what did not.
 
 `devicedock` (installed) or `./devicedock.sh` (source checkout) with no arguments starts everything and opens an
 interactive console with live status and restart commands; see [QUICKSTART.md](QUICKSTART.md#2-start-everything).
-One-shot forms also work: `start|stop|restart|restart-backend|status|open|logs|login <agent>|pull|upgrade|build|test|clean`.
+One-shot forms also work: `start|stop|restart|restart-backend|status|open|logs|login <agent>|pull|upgrade|build|test|clean|vm [on|off|migrate]`.
 
 ## The backend
 
@@ -66,6 +66,7 @@ devicedock serve                     # the backend (what ./devicedock.sh starts)
 devicedock open                      # mint a one-time login link and open Chrome
 devicedock sandbox start|stop|clean  # the hardened sandbox container
 devicedock login-codex               # codex login with the OAuth callback relay
+devicedock vm on|off|start|stop|status  # the optional dedicated VM (macOS; devicedock.sh vm wraps it)
 # inside the sandbox (/opt/devicedock/bin/devicedock):
 devicedock bridge                    # the bridge service: the container's main process
 devicedock device <command> ...      # the `device` CLI (/usr/local/bin/device runs this)
@@ -133,6 +134,46 @@ recreates it. Files in `/workspace` and your agent logins are kept (they are vol
   changes before you run code from the folder on your computer, or share it read-only.
 - **Linux:** the sandbox user is UID 1000. If your files belong to another UID the folder may be read-only in
   practice. Docker Desktop and Colima on macOS map ownership for you.
+
+## Dedicated VM (macOS, optional)
+
+On a Mac, Docker runs in a Linux VM, and that VM normally sees your **whole home folder, read-write**: Colima mounts
+`~` by default, Docker Desktop and OrbStack share `/Users`. The container never sees it, but someone who broke out of
+the container (a Linux kernel bug, say) would land in a VM that can read `~/.ssh`. DeviceDock can run its sandbox in a
+VM of its own instead, a Colima profile `devicedock` that mounts nothing from your Mac except the folders you share in
+the page (read-only where the share is) and macOS's empty `/var/empty` (an empty mount list would make Colima mount
+your home folder). It needs Colima (`brew install colima docker`); Docker Desktop and OrbStack users can install
+Colima next to them.
+
+```sh
+devicedock vm on        # or ./devicedock.sh vm on; in the console: vm on
+devicedock vm           # status: profile, Docker socket, what the VM mounts
+devicedock vm migrate   # copy files and agent logins from your old Docker (also offered by vm on)
+devicedock vm off       # back to your own Docker; the VM is stopped, not deleted
+```
+
+- **New installs** on a Mac with Colima are asked once, in the console, whether to use it (default yes). Existing
+  installs keep their setup until `vm on`; the console's `vm` line says which one is in use. Linux, Docker Desktop
+  and OrbStack setups are unchanged.
+- **Your Docker setup is not touched.** The VM is started with `--activate=false` (your current docker context stays
+  as it is), no `~/.ssh/config` entry, no SSH agent forwarding and no template. DeviceDock and the backend reach it
+  through `DOCKER_HOST` (its own socket, `~/.colima/devicedock/docker.sock`). Size: 2 CPUs, 4 GB memory, a 100 GB
+  sparse disk; set `DEVICEDOCK_VM_CPUS`, `DEVICEDOCK_VM_MEMORY` (GB) or `DEVICEDOCK_VM_DISK` (GB) before the first
+  `vm on` to change that (`full` with rebuilds wants `DEVICEDOCK_VM_DISK=200`).
+- **Changing shared folders restarts the VM.** The Mac attaches folders to a VM only when it boots, so **Restart
+  sandbox** in the page (or `rs`) stops and starts the VM with the new list, which adds about half a minute. Files
+  in `/workspace` and agent logins are on the VM's disk and are kept. Stopping DeviceDock (`stop`, `x`) also stops the
+  VM.
+- **Moving over.** Volumes live inside a VM, so the new VM starts with empty `/workspace` and home volumes. `vm on`
+  stops the old sandbox (it is not removed), copies the sandbox image into the new VM (`docker save | docker load`)
+  and offers to copy both volumes (`vm migrate`: `tar` through throwaway containers with no network). Nothing on the
+  old Docker is changed or deleted; when you are happy, remove the old volumes yourself with the command it prints.
+  It copies from the Docker you used before (saved in `.runtime/vm-from`); name another one with
+  `DEVICEDOCK_VM_FROM=unix:///path/to/docker.sock`. `vm off` does not copy back.
+- Folder names with a colon cannot be shared (Colima's mount list is colon separated).
+- Removing the VM for good is up to you: `colima delete --profile devicedock` deletes it with its volumes.
+
+See [SECURITY.md](SECURITY.md#the-docker-vm-on-macos) for what this does and does not protect.
 
 ## Developing the web UI
 

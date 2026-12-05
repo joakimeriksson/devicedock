@@ -28,6 +28,39 @@ The agent programs (Claude Code, Codex, OpenCode) are installed in the home volu
 
 The Mac PTY layer uses fixed argument arrays. Browser input is never interpolated into host shell commands. The authenticated container bridge implements device RPC only, never host shell execution.
 
+## The Docker VM on macOS
+
+On macOS the container runs in Docker's Linux VM, and by default that VM mounts the whole home folder read-write
+(Colima mounts `~`; Docker Desktop and OrbStack share `/Users`). The container cannot see those mounts, but a
+container escape (a Linux kernel bug, a runtime bug) would give root in the VM and with it the home folder, `~/.ssh`
+included, and every other container, image and volume in that Docker.
+
+The optional dedicated VM (`devicedock vm on`, README "Dedicated VM") narrows that. The sandbox then runs in a Colima
+profile of its own whose only mounts from the Mac are the folders shared in the page, at the same paths and read-only
+unless the share is read-write, plus macOS's empty, root-owned `/private/var/empty` (Colima mounts the home folder when
+the list is empty, so the list is never empty). The mount list is recomputed from the shares whenever the sandbox is
+created and the VM is restarted when it differs, so a removed share is gone from the VM as well as from the container.
+The VM is started without a Docker context switch, SSH agent forwarding, an `~/.ssh/config` entry, Kubernetes or the
+user's Colima template; DeviceDock reaches it only through its own Docker socket.
+
+What an escape then reaches:
+
+- **Not** the home folder, `~/.ssh`, other projects, or the containers, images and volumes of your usual Docker.
+- **Yes:** everything the sandbox itself holds. The VM's disk has the `devicedock-workspace` and `devicedock-home`
+  volumes (agent logins and API keys) and the bridge token, so the shared boards stay reachable through the bridge,
+  still under the backend's approval rules. Read-write shared folders are writable, and they are a way back to the
+  Mac: a planted `.git/hooks` script or build file runs when you use the folder there. Share read-only when you can.
+- **Yes:** the network. The firewall (the tunnel) confines the container, not the VM. Root in the VM has the VM's own
+  NAT network: the internet, your LAN, and the Mac through Colima's gateway address. Colima also forwards ports the
+  VM listens on to the Mac's `127.0.0.1`, so a process in the VM can offer a port there (not one already in use). The
+  backend on `127.0.0.1:47831` still requires its login.
+- **Not covered:** a hypervisor escape (Apple's Virtualization framework) or a bug in Colima's or Lima's host-side
+  agents, which run on the Mac as you. The VM's operating system is Colima's disk image.
+
+The dedicated VM is off for existing installs until `vm on`, and offered (not forced) to new installs on a Mac with
+Colima. Without it the boundary is the container alone, as described above. On Linux there is no VM: Docker runs on
+the host kernel, so a container escape lands on the host.
+
 ## Remaining assurance work
 
 This initial implementation has not completed a clean install, full typecheck, HTTP/WebSocket runtime checks, Docker execution, browser QA, or physical-device QA in the restricted task environment. Do not treat unit-test success as a production security audit. Finish the checks in VERIFICATION.md before using real hardware. Credential backups, multi-user support, TLS beyond loopback, and adversarial resource-exhaustion testing are outside this MVP.

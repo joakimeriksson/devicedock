@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DeviceDock control script: ./devicedock.sh {console (default)|start|stop|restart|status|open|logs|login|build|pull|upgrade|test|clean}
+# DeviceDock control script: ./devicedock.sh {console (default)|start|stop|restart|status|open|logs|login|build|pull|upgrade|test|clean|vm}
 set -euo pipefail
 cd "$(dirname "$0")"
 PORT="${PORT:-47831}"
@@ -8,12 +8,21 @@ IMAGE=devicedock-sandbox:local; CONTAINER=devicedock-sandbox
 # Which sandbox image: base | contiki | esp32 | full (see sandbox/Dockerfile). Published builds come from REMOTE.
 VARIANT="${DEVICEDOCK_VARIANT:-contiki}"
 REMOTE="${DEVICEDOCK_REMOTE:-ghcr.io/joakimeriksson/devicedock-sandbox}"
+# The Docker endpoint the user had when this started (the dedicated VM replaces DOCKER_HOST, see load_vm).
+ORIG_DOCKER_HOST="${DOCKER_HOST-}"; ORIG_DOCKER_HOST_SET="${DOCKER_HOST+1}"
 mkdir -p "$RUN"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
-need_docker() { docker info >/dev/null 2>&1 || die "Docker is not reachable. Start it (e.g. 'colima start') and retry."; }
+need_docker() {
+  if [ -n "$VM" ]; then
+    ddctl vm start || die "could not start the DeviceDock VM (colima profile $VM). See: colima status --profile $VM"
+    docker info >/dev/null 2>&1 || die "the DeviceDock VM runs but its Docker is not reachable ($DOCKER_HOST)"
+  else
+    docker info >/dev/null 2>&1 || die "Docker is not reachable. Start it (e.g. 'colima start') and retry."
+  fi
+}
 
 # Backend: the self-contained Rust binary (web UI embedded). DEVICEDOCK_BIN picks one; otherwise bin/devicedock (from a
 # release) or this checkout's build, which is made with cargo when there is none yet. In a source checkout the backend
@@ -29,6 +38,25 @@ if [ -z "$BIN" ] && command -v cargo >/dev/null; then
 fi
 [ -n "$BIN" ] || die "no backend binary: install a release (see README) or Rust (cargo) to build one"
 ddctl() { "$BIN" "$@"; }
+CMD=./devicedock.sh; [ "$BIN" != bin/devicedock ] || CMD=devicedock  # for hints
+
+# The dedicated VM (`vm on`, server-rs/src/vm.rs): the sandbox runs in its own Colima VM that mounts only the shared
+# folders. Then every docker command here and in the backend goes to that VM's socket; the user's own Docker context
+# is left alone. Off (the default): the Docker you already have, as before.
+VM=
+load_vm() {
+  VM=$(cat "$RUN/vm" 2>/dev/null || true)
+  case "$VM" in
+    "" | off)
+      VM=
+      if [ -n "$ORIG_DOCKER_HOST_SET" ]; then export DOCKER_HOST="$ORIG_DOCKER_HOST"; else unset DOCKER_HOST; fi ;;
+    *)
+      local h; h=$(ddctl vm docker-host 2>/dev/null || true)
+      [ -n "$h" ] || die "$RUN/vm names '$VM', which this backend binary does not accept (rebuild or upgrade it, or remove the file)"
+      export DOCKER_HOST="$h" ;;
+  esac
+}
+load_vm
 
 backend_pid() {
   # PID listening on our port, only if it is this project's backend.
@@ -138,12 +166,15 @@ cmd_stop() {
   if docker info >/dev/null 2>&1 && docker inspect $CONTAINER >/dev/null 2>&1; then
     say "Stopping sandbox (workspace and credentials preserved)"; ddctl sandbox stop
   fi
+  # The dedicated VM holds only the sandbox: stop it too (its disk, with the volumes and the image, is kept).
+  [ -z "$VM" ] || ddctl vm stop
 }
 
 cmd_status() {
   local pid; pid=$(backend_pid)
   if [ -n "$pid" ]; then echo "backend : running (pid $pid, http://127.0.0.1:$PORT)"; else echo "backend : stopped"; fi
   [ -z "$pid" ] || backend_stale "$pid" | sed 's/^/  /'
+  [ -z "$(vm_line)" ] || echo "vm      : $(vm_line)"
   if docker info >/dev/null 2>&1; then
     echo "docker  : ok"
     echo "sandbox : $(sandbox_running && echo running || echo stopped)"
@@ -156,6 +187,135 @@ cmd_status() {
       echo "  agent updates: $(docker exec $CONTAINER printenv DEVICEDOCK_AGENT_UPDATES 2>/dev/null || echo off)"
     fi
   else echo "docker  : NOT reachable"; fi
+}
+
+# ---- the dedicated VM (see load_vm and server-rs/src/vm.rs) ----
+vm_line() {
+  if [ -n "$VM" ]; then echo "own VM (colima profile $VM), mounts only the shared folders"
+  elif [ "$(uname -s)" = Darwin ]; then echo "Docker's shared VM (usually sees your home folder): 'vm on' gives the sandbox its own"; fi
+}
+
+# The Docker DeviceDock used before the dedicated VM: DEVICEDOCK_VM_FROM, else what 'vm on' saved, else the DOCKER_HOST
+# this started with, else the endpoint of the current docker context.
+old_docker() {
+  local h="${DEVICEDOCK_VM_FROM:-}"
+  [ -n "$h" ] || h=$(cat "$RUN/vm-from" 2>/dev/null || true)
+  [ -n "$h" ] || h="$ORIG_DOCKER_HOST"
+  [ -n "$h" ] || h=$(env -u DOCKER_HOST docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)
+  echo "$h"
+}
+
+ask_yes() {  # $1 = question; default yes. No terminal: no.
+  local a; [ -t 0 ] || return 1
+  printf '%s [Y/n] ' "$1"; read -r a || return 1
+  case "$a" in n | N | no | No) return 1 ;; *) return 0 ;; esac
+}
+ask_no() {  # $1 = question; default no.
+  local a; [ -t 0 ] || return 1
+  printf '%s [y/N] ' "$1"; read -r a || return 1
+  case "$a" in y | Y | yes | Yes) return 0 ;; *) return 1 ;; esac
+}
+
+# Moves DeviceDock to its own VM: stops the backend and the old sandbox (nothing is deleted), saves the setting,
+# creates and starts the VM, copies the sandbox image into it and offers to copy the volumes.
+vm_enable() {
+  [ "$(uname -s)" = Darwin ] || die "the dedicated VM is for macOS; on Linux Docker runs without a VM"
+  command -v colima >/dev/null || die "the dedicated VM needs Colima: brew install colima docker"
+  [ -z "$VM" ] || { say "The sandbox already runs in its own VM (colima profile $VM)"; return 0; }
+  local from pid profile="${DEVICEDOCK_VM_PROFILE:-devicedock}"
+  from=$(old_docker)
+  pid=$(backend_pid)
+  if [ -n "$pid" ]; then say "Stopping backend ($pid)"; kill "$pid"; sleep 1; fi
+  rm -f "$PIDFILE"
+  if [ -n "$from" ] && docker -H "$from" info >/dev/null 2>&1; then
+    if [ "$(docker -H "$from" inspect -f '{{.State.Running}}' $CONTAINER 2>/dev/null || true)" = true ]; then
+      say "Stopping the sandbox on your current Docker (it and its volumes are kept)"
+      DOCKER_HOST="$from" ddctl sandbox stop
+    fi
+  else from=; fi
+  ddctl vm on "$profile"
+  [ -z "$from" ] || { printf '%s' "$from" >"$RUN/vm-from"; chmod 600 "$RUN/vm-from"; }
+  load_vm
+  [ "$from" != "$DOCKER_HOST" ] || from=
+  echo "(Creating the VM the first time downloads Colima's disk image: a few minutes.)"
+  need_docker
+  if [ -n "$from" ] && ! docker image inspect $IMAGE >/dev/null 2>&1 && docker -H "$from" image inspect $IMAGE >/dev/null 2>&1; then
+    say "Copying the sandbox image from your current Docker"
+    docker -H "$from" save $IMAGE | docker load || say "Copying the image failed; it is downloaded instead"
+  fi
+  if [ -n "$from" ] && { docker -H "$from" volume inspect devicedock-workspace || docker -H "$from" volume inspect devicedock-home; } >/dev/null 2>&1; then
+    if ask_yes "Copy your sandbox files and agent logins (the volumes) into the new VM? The old ones stay where they are."; then
+      vm_migrate
+    else echo "Your old files stay on the old Docker. Copy them later with: ${CMD} vm migrate"; fi
+  fi
+  say "The sandbox now runs in its own VM. Back to the shared one: ${CMD} vm off"
+}
+
+# Copies the volumes devicedock-workspace and devicedock-home from the old Docker into the VM, with tar in throwaway
+# containers of the sandbox image (no network). The old volumes are never changed or removed.
+vm_migrate() {
+  [ -n "$VM" ] || die "the dedicated VM is off; turn it on first: ${CMD} vm on"
+  local from v; from=$(old_docker)
+  [ -n "$from" ] && [ "$from" != "$DOCKER_HOST" ] || die "cannot tell which Docker to copy from; name it: DEVICEDOCK_VM_FROM=unix:///path/to/docker.sock ${CMD} vm migrate"
+  docker -H "$from" info >/dev/null 2>&1 || die "the old Docker ($from) is not reachable: start it (for example: colima start) and retry"
+  [ "$(docker -H "$from" inspect -f '{{.State.Running}}' $CONTAINER 2>/dev/null || true)" != true ] \
+    || die "the sandbox on the old Docker is running; stop it first: docker -H $from stop $CONTAINER"
+  docker -H "$from" image inspect $IMAGE >/dev/null 2>&1 || die "the old Docker has no $IMAGE to copy with"
+  need_docker
+  docker image inspect $IMAGE >/dev/null 2>&1 || { say "Sandbox image missing in the VM"; cmd_pull || build_image; }
+  if sandbox_running; then say "Stopping the sandbox in the VM for the copy"; ddctl sandbox stop; fi
+  for v in devicedock-workspace devicedock-home; do
+    docker -H "$from" volume inspect $v >/dev/null 2>&1 || { echo "$v: not on the old Docker, skipped"; continue; }
+    if docker volume inspect $v >/dev/null 2>&1 \
+      && [ -n "$(docker run --rm --network none --user 0 -v "$v:/to" --entrypoint sh $IMAGE -c 'ls -A /to | head -1')" ]; then
+      ask_no "$v already has files in the VM. Copy over them (same names are replaced, others kept)?" \
+        || { echo "$v: already has files in the VM, skipped"; continue; }
+    fi
+    say "Copying $v"
+    docker -H "$from" run --rm --network none --user 0 -v "$v:/from:ro" --entrypoint tar $IMAGE -C /from --numeric-owner -cf - . \
+      | docker run --rm -i --network none --user 0 -v "$v:/to" --entrypoint tar $IMAGE -C /to --numeric-owner -xpf - \
+      || die "copying $v failed (the old volume is unchanged)"
+  done
+  say "Copied. The old volumes are untouched on $from; once you are happy, remove them yourself:"
+  echo "  docker -H $from volume rm devicedock-workspace devicedock-home"
+}
+
+# Back to the user's own Docker. The VM is stopped, not deleted: its image and volumes stay for a later 'vm on'.
+vm_disable() {
+  [ -n "$VM" ] || { say "The dedicated VM is already off"; return 0; }
+  local pid profile="$VM"; pid=$(backend_pid)
+  if [ -n "$pid" ]; then say "Stopping backend ($pid)"; kill "$pid"; sleep 1; fi
+  rm -f "$PIDFILE"
+  if docker info >/dev/null 2>&1 && docker inspect $CONTAINER >/dev/null 2>&1; then ddctl sandbox stop; fi
+  ddctl vm stop
+  ddctl vm off
+  load_vm
+  say "Back on your own Docker. The VM is kept (with its files): colima start|stop|delete --profile $profile"
+  echo "Files made in the VM are not copied back; the sandbox on your own Docker has what it had before 'vm on'."
+}
+
+cmd_vm() {
+  case "${1:-status}" in
+    status) ddctl vm status ;;
+    on) vm_enable; cmd_start ;;
+    off) vm_disable; cmd_start ;;
+    migrate) vm_migrate ;;
+    *) die "usage: $0 vm [status|on|off|migrate]" ;;
+  esac
+}
+
+# A new install (no sandbox made yet) on a Mac with Colima is asked once whether to use the dedicated VM.
+offer_vm() {
+  [ "$(uname -s)" = Darwin ] && command -v colima >/dev/null || return 0
+  [ ! -e "$RUN/vm" ] && [ ! -e "$RUN/bridge-token" ] && [ -t 0 ] || return 0
+  cat <<'T'
+Docker on a Mac runs in a Linux VM, and that VM normally sees your whole home folder (~/.ssh too). DeviceDock can
+run its sandbox in a VM of its own (a Colima profile 'devicedock') that sees only the folders you share in the page.
+It costs a second VM (2 CPUs, 4 GB memory) and a restart of that VM (about half a minute) when you change shares.
+T
+  if ask_yes "Run the sandbox in its own VM?"; then ( vm_enable ) || say "The VM could not be set up; see above"
+  else ddctl vm off; echo "Your current Docker it is. '${CMD} vm on' changes that later."; fi
+  load_vm
 }
 
 cmd_login() {
@@ -192,8 +352,10 @@ console_status() {
   if [ -n "$pid" ]; then printf 'backend  : \033[32mrunning\033[0m pid %s  http://127.0.0.1:%s\n' "$pid" "$PORT"
   else printf 'backend  : \033[31mstopped\033[0m\n'; fi
   [ -z "$pid" ] || backend_stale "$pid" console | while IFS= read -r l; do printf '  \033[33m%s\033[0m\n' "$l"; done
+  if [ -n "$VM" ]; then printf 'vm       : \033[32m%s\033[0m\n' "$(vm_line)"
+  elif [ -n "$(vm_line)" ]; then printf 'vm       : \033[33m%s\033[0m\n' "$(vm_line)"; fi
   if docker info >/dev/null 2>&1; then
-    if sandbox_running; then printf 'sandbox  : \033[32mrunning\033[0m  %s image, %s\n' "$(docker exec $CONTAINER cat /etc/devicedock-variant 2>/dev/null || echo older)" "$(image_state)"
+    if sandbox_running; then printf 'sandbox  :\033[32mrunning\033[0m  %s image, %s\n' "$(docker exec $CONTAINER cat /etc/devicedock-variant 2>/dev/null || echo older)" "$(image_state)"
       if [ "$(docker inspect -f '{{index .Config.Labels "devicedock.network"}}' $CONTAINER 2>/dev/null)" = tunnel ]; then
         printf 'network  : \033[32mfirewall on\033[0m  (allowed sites only; Settings → Internet in the page)\n'
       else printf 'network  : \033[33mopen internet\033[0m  (older sandbox: u upgrades it)\n'; fi
@@ -211,11 +373,13 @@ console_help() {
 commands:  s status   rb restart backend   rs recreate sandbox   u upgrade (newest image + restart)
            i build image   p download image   o login link   l backend log   d device list   sh sandbox shell   t tests   login <codex|claude|opencode>
            ra reset agents (back to the image's versions)
+           vm  the sandbox's own VM (macOS): vm on | vm off | vm migrate (copy files and logins into it)
            stop  stop everything   q quit (leave running)   x quit and stop everything   h help
 H
 }
 cmd_console() {
   set +e  # a failing command must not end the console
+  offer_vm
   ( cmd_start ) || say "start reported a problem; fix it and use the commands below"
   console_help; console_status
   local line
@@ -240,6 +404,8 @@ cmd_console() {
           printf 'Remove them? [y/N] '; read -r a
           [ "$a" = y ] && docker exec $CONTAINER sh -c 'rm -rf "$HOME/.devicedock/agents" "$HOME/.devicedock/claude-code" "$HOME/.npm/_cacache"' && say "Agents removed: restart the agent terminals" ;;
       login\ *) ( cmd_login "${line#login }" ) ;;
+      vm) ( cmd_vm status ) ;;
+      vm\ *) ( cmd_vm "${line#vm }" ); load_vm; console_status ;;
       stop) ( cmd_stop ) ;;
       x)  ( cmd_stop ); break ;;
       q|quit|exit) say "Leaving everything running"; break ;;
@@ -264,5 +430,6 @@ case "${1:-console}" in
   upgrade) cmd_upgrade ;;
   test)    run_tests ;;
   clean)   cmd_clean ;;
-  *) echo "usage: $0 {console (default)|start|stop|restart|restart-backend|status|open|logs|login <codex|claude|opencode>|build|pull|upgrade|test|clean}  (DEVICEDOCK_VARIANT=base|contiki|esp32|full, default contiki)"; exit 1 ;;
+  vm)      shift; cmd_vm "${1:-status}" ;;
+  *) echo "usage: $0 {console (default)|start|stop|restart|restart-backend|status|open|logs|login <codex|claude|opencode>|build|pull|upgrade|test|clean|vm [on|off|migrate]}  (DEVICEDOCK_VARIANT=base|contiki|esp32|full, default contiki)"; exit 1 ;;
 esac
