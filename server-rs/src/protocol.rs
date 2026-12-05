@@ -403,6 +403,37 @@ pub fn hex_bytes(input: &str) -> R<Vec<u8>> {
     hex::decode(&s).map_err(|e| e.to_string())
 }
 
+/// `device send --text`: the text as UTF-8, with the C escapes \r \n \t \0 \\ and \xHH turned into their bytes. A
+/// shell leaves "\r" in double quotes as backslash + r, so without this an agent's "print(1)\r" never pressed Enter.
+/// Any other backslash is refused rather than guessed at; `\\` sends one backslash.
+pub fn text_bytes(input: &str) -> R<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('r') => out.push(b'\r'),
+            Some('n') => out.push(b'\n'),
+            Some('t') => out.push(b'\t'),
+            Some('0') => out.push(0),
+            Some('\\') => out.push(b'\\'),
+            Some('x') => {
+                let hh: String = chars.by_ref().take(2).collect();
+                match u8::from_str_radix(&hh, 16) {
+                    Ok(b) if hh.len() == 2 && hh.bytes().all(|c| c.is_ascii_hexdigit()) => out.push(b),
+                    _ => return Err(format!("--text: \\x needs two hexadecimal digits (got \\x{hh})")),
+                }
+            }
+            Some(e) => return Err(format!("--text: unknown escape \\{e}; use \\r \\n \\t \\0 \\xHH, or \\\\ for a backslash")),
+            None => return Err("--text: a lone \\ at the end; use \\\\ for a backslash".into()),
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +456,28 @@ mod tests {
         assert!(hex_bytes("5").is_err());
         assert!(hex_bytes("zz").is_err());
         assert!(hex_bytes(&"00".repeat(MAX_BYTES + 1)).is_err());
+    }
+    #[test]
+    fn text_input_unescapes_c_escapes() {
+        // What a shell passes for "print(6*7)\r": backslash and r, which must become a carriage return.
+        assert_eq!(text_bytes("print(6*7)\\r").unwrap(), b"print(6*7)\r");
+        assert_eq!(text_bytes("a\\r\\nb\\tc\\0d").unwrap(), b"a\r\nb\tc\0d");
+        assert_eq!(text_bytes("\\x03\\x03").unwrap(), [3, 3]);
+        assert_eq!(text_bytes("\\xff\\x0A\\x7f").unwrap(), [0xff, 0x0a, 0x7f]);
+        // \\ is one backslash, also right before a letter that would otherwise make an escape.
+        assert_eq!(text_bytes("C:\\\\dir\\\\new").unwrap(), b"C:\\dir\\new");
+        assert_eq!(text_bytes("\\\\r").unwrap(), b"\\r");
+        // Real control characters and UTF-8 pass through unchanged.
+        assert_eq!(text_bytes("PING\n").unwrap(), b"PING\n");
+        assert_eq!(text_bytes("åäö €").unwrap(), "åäö €".as_bytes());
+        assert_eq!(text_bytes("").unwrap(), b"");
+        // Anything else is refused, not guessed at.
+        assert!(text_bytes("\\q").unwrap_err().contains("unknown escape \\q"));
+        assert!(text_bytes("\\é").unwrap_err().contains("unknown escape \\é"));
+        assert!(text_bytes("end\\").unwrap_err().contains("lone \\"));
+        assert!(text_bytes("\\x4").unwrap_err().contains("two hexadecimal digits"));
+        assert!(text_bytes("\\xg0").is_err());
+        assert!(text_bytes("\\x+f").is_err());
     }
     #[test]
     fn responses() {

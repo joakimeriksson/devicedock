@@ -74,7 +74,9 @@ device send <id> --text "print(6*7)\r" --read 3     # send, then print the reply
 device send <id> --hex "03 03" --read 2             # Ctrl-C twice: interrupt a running MicroPython app
 device monitor <id> --seconds 10                    # watch the output for 10 s, then release the device
 ```
-- `--text` is sent as written: use `\r` for Enter. `--hex` sends raw bytes.
+- `--text` understands the C escapes `\r` (Enter on a REPL), `\n`, `\t`, `\0` and `\xHH`, so `"...\r"` works in
+  any quotes. A backslash is `'\\'` in single quotes (`"\\\\"` in double quotes, where the shell halves them); any
+  other backslash is refused. `--hex` sends raw bytes.
 - Without `--read`, `send` returns at once and the reply is **lost** (nobody holds the device to receive it). Use `--read`.
 - Prefer `monitor --seconds N` to a bare `monitor`, which runs until interrupted.
 

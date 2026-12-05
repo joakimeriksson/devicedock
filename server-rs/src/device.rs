@@ -4,8 +4,8 @@
 //! sandbox/esptool-preflight.py depend on the CLI's syntax, messages and exit codes: change them only on purpose.
 use crate::broker::now_ms;
 use crate::protocol::{
-    hex_bytes, openocd_config, order_devices, order_probes, parse_request, parse_response, rfc2217_url, R,
-    PROBE_PORT_BASE, RFC2217_PORT_BASE,
+    hex_bytes, openocd_config, order_devices, order_probes, parse_request, parse_response, rfc2217_url, text_bytes,
+    R, PROBE_PORT_BASE, RFC2217_PORT_BASE,
 };
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -158,6 +158,8 @@ pub fn parse_http_response(buf: &[u8]) -> R<(u16, Vec<u8>)> {
 // ---------- the `device` CLI ----------
 
 const COMMANDS: &str = "Commands: list, connect, configure, send (--text|--hex [--read SECONDS]), signals, monitor [--seconds N], disconnect, flash-open [--purpose TEXT], flash-close, probe-open, probe-close";
+const TEXT_ESCAPES: &str =
+    "send --text understands the C escapes \\r \\n \\t \\0 \\xHH, and \\\\ for one backslash: --text 'print(6*7)\\r' ends with Enter.";
 
 /// Set on Ctrl-C / SIGTERM, so a command stops cleanly and releases its lease (a killed client leaves it held for
 /// 30 s, and the next command fails with "Device already leased").
@@ -220,7 +222,7 @@ async fn read_for(client: &DeviceClient, d: &Value, lease: &str, ms: f64) -> R<(
 /// `devicedock device <cmd> [id] [flags]`: returns the exit code.
 pub async fn main(args: &[String]) -> u8 {
     if matches!(args.first().map(String::as_str), Some("--help" | "-h" | "help")) {
-        println!("usage: device <command> [DEVICE_ID] [flags]\n{COMMANDS}");
+        println!("usage: device <command> [DEVICE_ID] [flags]\n{COMMANDS}\n{TEXT_ESCAPES}");
         return 0;
     }
     for kind in [tokio::signal::unix::SignalKind::interrupt(), tokio::signal::unix::SignalKind::terminate()] {
@@ -320,12 +322,12 @@ async fn with_lease(client: &DeviceClient, d: &Value, lease: &str, cmd: &str, fl
             let data = if flags.has("--hex") {
                 hex_bytes(flags.value("--hex").ok_or("Enter complete hexadecimal byte pairs (maximum 16 KiB)")?)?
             } else if flags.has("--text") {
-                flags.value("--text").ok_or("--text needs a text")?.as_bytes().to_vec()
+                text_bytes(flags.value("--text").ok_or("--text needs a text")?)?
             } else {
                 return Err("Use --text or --hex".into());
             };
-            // --text sends the characters as given: use \r for Enter on a REPL. --read N then prints the reply for N
-            // seconds within the SAME lease; without it the reply is lost, because the lease's read queue ends with it.
+            // --text turns \r \n \t \0 \xHH and \\ into their bytes (a shell leaves them as typed): \r is Enter on a
+            // REPL. --read N then prints the reply for N seconds within the SAME lease; without it the reply is lost, because the lease's read queue ends with it.
             let wait = if flags.has("--read") { flags.seconds("--read")? } else { 0.0 };
             call("serial.write", json!({"data": STANDARD.encode(&data)})).await?;
             if wait > 0.0 {
@@ -516,8 +518,39 @@ pub mod tests {
         run(&["configure", &d.id, "--baud", "9600"]).await.unwrap();
         run(&["flash-open", &d.id, "--purpose", "esptool chip-id"]).await.unwrap();
         run(&["flash-close", &d.id]).await.unwrap();
+        assert!(run(&["send", &d.id, "--text", "C:\\dir"]).await.unwrap_err().starts_with("--text: unknown escape \\d"));
         // Every command released its lease: a new client can take the device at once.
         direct(broker.clone()).acquire(&json!({"id": d.id, "generation": 1})).await.unwrap();
+    }
+
+    /// `send --text` writes the unescaped bytes: what a shell hands over for "print(6*7)\r" is backslash + r.
+    #[tokio::test]
+    async fn send_text_writes_unescaped_bytes() {
+        let broker = Broker::new();
+        let d = descriptor("mock", true);
+        let written = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let (b, w) = (Arc::downgrade(&broker), written.clone());
+        let page: Sink = Arc::new(move |m: Value| {
+            if m["type"] != "operation" {
+                return;
+            }
+            let (b, w) = (b.clone(), w.clone());
+            tokio::spawn(async move {
+                let Some(b) = b.upgrade() else { return };
+                let req = &m["request"];
+                if req["op"] == "serial.write" {
+                    w.lock().unwrap().push(STANDARD.decode(req["args"]["data"].as_str().unwrap()).unwrap());
+                }
+                b.reply("browser", req["id"].as_str().unwrap(), true, None, None);
+            });
+        });
+        broker.expose("browser", page, d.clone()).unwrap();
+        let client = direct(broker.clone());
+        for text in ["print(6*7)\\r", "\\x03\\x03", "a\\\\r\\tb\\n\\0"] {
+            run(client.clone(), &["send".into(), d.id.clone(), "--text".into(), text.into()]).await.unwrap();
+        }
+        let got = written.lock().unwrap().clone();
+        assert_eq!(got, [b"print(6*7)\r".to_vec(), vec![3, 3], b"a\\r\tb\n\0".to_vec()]);
     }
 
     #[test]

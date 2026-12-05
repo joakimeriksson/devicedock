@@ -167,7 +167,7 @@ Use this exact host, not `localhost`. `PORT` changes the browser port.
    id
    echo 'created inside Linux' > /workspace/proof.txt
    device list
-   device send DEVICE_ID --text "$(printf 'PING\n')" --read 1
+   device send DEVICE_ID --text 'PING\n' --read 1
    device send DEVICE_ID --hex '00 ff 80 01 0d 0a' --read 1 | od -An -tx1
    ```
 
