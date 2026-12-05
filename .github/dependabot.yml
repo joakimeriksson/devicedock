@@ -1,0 +1,27 @@
+# Weekly dependency updates: one grouped pull request for minor and patch versions per ecosystem, major versions
+# one by one. Each update waits a week after its release first (cooldown), so a hijacked release has time to be
+# noticed and yanked before it reaches a pull request here. Security updates are not delayed.
+# The vendored web libraries (apps/web/vendor) and the Deno test dependencies (deno.json, deno.lock) are updated by
+# hand: see SECURITY.md, "Dependencies".
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /server-rs
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  # Third-party actions are pinned to commit SHAs with the version in a comment; Dependabot updates both.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
