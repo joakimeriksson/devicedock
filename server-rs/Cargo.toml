@@ -11,19 +11,21 @@ name = "devicedock"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["full"] }
-axum = { version = "0.8", features = ["ws"] }
+# Features narrowed to what the code uses (fewer crates to build and audit). If a new tokio/axum API does not
+# compile, the missing feature is probably the reason: add it here.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "signal", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 tokio-tungstenite = "0.26"
-futures-util = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
-rand = "0.8"
+rand = { version = "0.8", default-features = false, features = ["std", "getrandom"] }
 hex = "0.4"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 rust-embed = { version = "8", features = ["include-exclude", "interpolate-folder-path"] }
-mime_guess = "2"
+mime_guess = { version = "2", default-features = false }
 portable-pty = "0.9"
 subtle = "2"
 sha2 = "0.11"
