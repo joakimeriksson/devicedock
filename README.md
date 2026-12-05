@@ -72,7 +72,7 @@ devicedock device <command> ...      # the `device` CLI (/usr/local/bin/device r
 devicedock mcp                       # the stdio MCP server
 ```
 
-The web UI needs no build either (see "Developing the web UI" below). Tests: `cargo test --manifest-path server-rs/Cargo.toml`
+The web UI needs no build either (see "Developing the web UI" below). Tests: `cargo test --locked --manifest-path server-rs/Cargo.toml`
 (unit tests, plus `server-rs/tests`: the binary driven over HTTP and WebSockets, and the sandbox side end to end on test
 ports), `tests/rfc2217/run.sh` (real pyserial against the bridge, in a throwaway container from the sandbox image), and
 with [Deno](https://deno.com) `deno test` (the page's logic) and `deno test --allow-all tests/browser/` (headless

@@ -15,7 +15,7 @@ export async function startBackend({ port, env = () => ({}), setup }) {
   let bin = Deno.env.get("DEVICEDOCK_BIN");
   if (!bin) {
     const build = await new Deno.Command("cargo", {
-      args: ["build", "-q", "--manifest-path", `${root}server-rs/Cargo.toml`],
+      args: ["build", "-q", "--locked", "--manifest-path", `${root}server-rs/Cargo.toml`],
       stdout: "inherit",
       stderr: "inherit",
     }).output();

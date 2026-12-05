@@ -25,7 +25,7 @@ find_bin() {
 BIN=$(find_bin)
 if [ -z "$BIN" ] && command -v cargo >/dev/null; then
   say "Building the backend (one time, about a minute)"
-  cargo build --release --manifest-path server-rs/Cargo.toml && BIN=server-rs/target/release/devicedock
+  cargo build --release --locked --manifest-path server-rs/Cargo.toml && BIN=server-rs/target/release/devicedock
 fi
 [ -n "$BIN" ] || die "no backend binary: install a release (see README) or Rust (cargo) to build one"
 ddctl() { "$BIN" "$@"; }
@@ -50,7 +50,7 @@ backend_stale() {
     if [ -n "$newer" ]; then
       echo "backend binary is OLDER than its sources (changed: $newer)."
       echo "$up upgrades everything (also downloads the newest sandbox image), or rebuild only the backend:"
-      echo "cargo build --release --manifest-path server-rs/Cargo.toml, then $rb"
+      echo "cargo build --release --locked --manifest-path server-rs/Cargo.toml, then $rb"
       return 0
     fi
   fi
@@ -89,7 +89,7 @@ cmd_upgrade() {
   VARIANT="${v:-$VARIANT}"
   if [ "$BIN" = server-rs/target/release/devicedock ] && command -v cargo >/dev/null; then
     say "Rebuilding the backend from this checkout"
-    cargo build --release --manifest-path server-rs/Cargo.toml || die "backend build failed"
+    cargo build --release --locked --manifest-path server-rs/Cargo.toml || die "backend build failed"
   fi
   cmd_pull || die "could not download the sandbox image"
   if docker inspect $CONTAINER >/dev/null 2>&1; then say "Recreating the sandbox (files and logins kept)"; ddctl sandbox clean; fi
@@ -169,7 +169,7 @@ cmd_login() {
 }
 
 run_tests() {
-  if command -v cargo >/dev/null; then cargo test --manifest-path server-rs/Cargo.toml || return 1; fi
+  if command -v cargo >/dev/null; then cargo test --locked --manifest-path server-rs/Cargo.toml || return 1; fi
   # The page's tests need Deno (https://deno.com); everything else is in cargo test.
   if command -v deno >/dev/null; then deno test || return 1; else echo "(deno not installed: skipping the page's tests)"; fi
 }

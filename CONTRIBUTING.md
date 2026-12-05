@@ -37,7 +37,7 @@ disk). `rb` in the console restarts the backend after a Rust change, and `i` bui
 ./devicedock.sh test        # cargo test (with the black-box tests of the binary) and deno test
 deno test --allow-all tests/browser/   # the page in headless Chrome, against a backend of its own
 IMAGE=devicedock-sandbox:local tests/rfc2217/run.sh   # real pyserial against the bridge, after changing it
-cargo clippy --manifest-path server-rs/Cargo.toml --all-targets
+cargo clippy --locked --manifest-path server-rs/Cargo.toml --all-targets -- -D warnings
 ```
 
 CI runs the same on macOS and Linux and builds the sandbox images for amd64 and arm64. For a change in the page, say
