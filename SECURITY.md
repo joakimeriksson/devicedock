@@ -58,6 +58,34 @@ carries an `Origin` header, requires a bearer token from `.runtime/admin-token` 
 **never given to the container**, unlike the bridge token), mints links valid for 5 minutes, and allows at most
 5 unused links at once. Without the token file the endpoint is disabled.
 
+## Dependencies
+
+Every third-party dependency is pinned to an exact version and checked against a hash, and a build never picks a new
+version on its own.
+
+- **Rust (`server-rs`).** `Cargo.lock` is committed and every build and test runs with `--locked` (CI,
+  `devicedock.sh`, `sandbox/Dockerfile`, the browser tests), so a version that is not in the lock file is an error.
+  Crates come only from crates.io, with their checksums in `Cargo.lock`. Dependency features are kept to what the code
+  uses. [cargo-deny](https://embarkstudios.github.io/cargo-deny/) (`server-rs/deny.toml`) checks the lock file for
+  RustSec advisories and yanked versions, for licences outside an allow-list, for `*` version requirements, and that
+  every crate comes from crates.io (no git dependencies); CI runs it when the dependencies change and weekly. An
+  advisory is fixed by updating, not silenced; an `ignore` entry needs a written reason. To update:
+  `cargo update` (or `cargo update -p <crate>`), read the `Cargo.lock` diff, then in `server-rs` run
+  `cargo deny check` and `cargo test --locked`.
+- **Web UI (`apps/web/vendor`).** No npm and no build: the libraries are copied unchanged from their npm tarballs, with
+  versions, sources and SHA-256 hashes in [apps/web/vendor/README.md](apps/web/vendor/README.md). Update one as
+  described there and record the new hashes in the same change.
+- **Deno test tools (`deno.json`, `deno.lock`).** Exact versions in `deno.json`, integrity hashes in `deno.lock`, and the
+  lock file is frozen: a module that is not in it is an error, not a silent addition. To update, change the version
+  in `deno.json`, run `deno install --frozen=false` and review the `deno.lock` diff.
+- **GitHub Actions.** Third-party actions are pinned to full commit SHAs, with the version in a comment; GitHub's own
+  `actions/*` use their major version tag. Checkouts do not keep the token in `.git/config`.
+- **Updates.** Dependabot (`.github/dependabot.yml`) proposes Cargo and Actions updates weekly, minor and patch
+  versions grouped in one pull request, each at least a week after its release. CI must pass before merging.
+
+Not yet covered: in the sandbox image (`sandbox/Dockerfile`) the base images are pinned by tag, not digest, the Python
+tools (`pip install`) are not version-pinned, and the MSP430 toolchain download is not hash-checked. The agent
+programs are described under "Resource limits and isolation" above.
 
 ## Reporting a security problem
 

@@ -38,7 +38,11 @@ disk). `rb` in the console restarts the backend after a Rust change, and `i` bui
 deno test --allow-all tests/browser/   # the page in headless Chrome, against a backend of its own
 IMAGE=devicedock-sandbox:local tests/rfc2217/run.sh   # real pyserial against the bridge, after changing it
 cargo clippy --locked --manifest-path server-rs/Cargo.toml --all-targets -- -D warnings
+(cd server-rs && cargo deny check)   # after changing dependencies: advisories, licences, sources
 ```
+
+Dependencies are pinned and checked as described in [SECURITY.md](SECURITY.md#dependencies). Add a new one only when it
+earns its place, with the features it needs and nothing more.
 
 CI runs the same on macOS and Linux and builds the sandbox images for amd64 and arm64. For a change in the page, say
 in the pull request how you checked it in Chrome. For hardware, say which board you tried; if you could not try one,
