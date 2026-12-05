@@ -441,7 +441,7 @@ impl Firewall {
 
     async fn tunnel_once(self: &Arc<Self>) -> Result<(), String> {
         use std::process::Stdio;
-        let mut child = tokio::process::Command::new("docker")
+        let mut child = crate::sandbox::docker_command()
             .args(["exec", "-i", CONTAINER, SANDBOX_BIN, "tunnel"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

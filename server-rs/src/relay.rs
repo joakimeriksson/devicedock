@@ -2,13 +2,12 @@
 //! Binds host 127.0.0.1:1455 only while the login runs, forwards ONLY `GET /auth/callback`, and never logs request
 //! contents (the query string holds the authorization code). Each callback reaches the login server through
 //! `devicedock pipe` in the sandbox.
-use crate::sandbox::{verify_managed, CONTAINER};
+use crate::sandbox::{docker_command, verify_managed, CONTAINER};
 use crate::tunnel::SANDBOX_BIN;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 
 const PORT: u16 = 1455;
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -43,7 +42,7 @@ pub async fn pipe(port: u16) -> ! {
 pub async fn login_codex() -> Result<(), String> {
     verify_managed().await?;
     // A Codex TUI left open in the agent terminal holds its own login server on 1455 and hijacks the callback.
-    let _ = Command::new("docker")
+    let _ = docker_command()
         .args([
             "exec", CONTAINER, "sh", "-c",
             r#"for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in */bin/codex*) kill ${p#/proc/} 2>/dev/null && echo "Ended stray codex in sandbox (pid ${p#/proc/})";; esac; done"#,
@@ -59,7 +58,7 @@ pub async fn login_codex() -> Result<(), String> {
         }
     })?;
     eprintln!("Callback relay active on 127.0.0.1:{PORT} (stops when login ends, max 10 min).");
-    let mut login = Command::new("docker")
+    let mut login = docker_command()
         .args(["exec", "-it", CONTAINER, "codex", "login"])
         .kill_on_drop(true)
         .spawn()
@@ -107,7 +106,7 @@ async fn relay_one(mut client: TcpStream) {
         let _ = client.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
         return;
     }
-    let Ok(mut relay) = Command::new("docker")
+    let Ok(mut relay) = docker_command()
         .args(["exec", "-i", CONTAINER, SANDBOX_BIN, "pipe", &PORT.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

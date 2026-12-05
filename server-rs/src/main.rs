@@ -3,6 +3,8 @@
 //!   open                       mint a fresh one-time login link and open it in Chrome
 //!   sandbox start|stop|clean   manage the hardened sandbox container
 //!   login-codex                run `codex login` in the sandbox with the OAuth callback relay
+//!   vm on [profile]|off|start|stop|status|docker-host
+//!                              the optional dedicated Colima VM for the sandbox (see vm.rs; devicedock.sh vm)
 //! Inside the sandbox only:
 //!   tunnel                     its network path to the backend (see tunnel.rs)
 //!   bridge                     the bridge service, RFC 2217 and OpenOCD endpoints: the container's main process
@@ -24,6 +26,7 @@ mod sandbox;
 mod shares;
 mod terminals;
 mod tunnel;
+mod vm;
 
 use std::process::ExitCode;
 
@@ -51,6 +54,22 @@ async fn main() -> ExitCode {
             .await
             .map(|_| println!("Container removed. Volumes preserved. See README for explicit data removal.")),
         ["login-codex"] => relay::login_codex().await,
+        ["vm", "on"] => vm::set(vm::DEFAULT_PROFILE),
+        ["vm", "on", profile] => vm::set(profile),
+        ["vm", "off"] => vm::set("off"),
+        ["vm", "start"] => vm::ensure(true).await.map(|_| ()),
+        ["vm", "stop"] => vm::stop().await,
+        ["vm", "status"] => {
+            println!("{}", vm::status().await);
+            Ok(())
+        }
+        // For devicedock.sh: the DOCKER_HOST to use, or nothing when the dedicated VM is off.
+        ["vm", "docker-host"] => {
+            if let Some(h) = vm::docker_host() {
+                println!("{h}");
+            }
+            Ok(())
+        }
         ["tunnel"] => tunnel::run_in_sandbox().await,
         ["bridge"] => bridge::run().await,
         ["mcp"] => mcp::run().await,
@@ -62,7 +81,7 @@ async fn main() -> ExitCode {
             println!("devicedock {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => Err("usage: devicedock [serve | open | sandbox start|stop|clean | login-codex | --version]\n\
+        _ => Err("usage: devicedock [serve | open | sandbox start|stop|clean | login-codex | vm on|off|start|stop|status | --version]\n\
                   in the sandbox: devicedock [bridge | device <command> ... | mcp | pipe <port>]"
             .into()),
     };

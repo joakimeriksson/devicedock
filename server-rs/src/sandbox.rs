@@ -16,8 +16,18 @@ pub fn random_hex() -> String {
     hex::encode(b)
 }
 
+/// `docker`, pointed at the dedicated VM's socket when that is on (vm.rs); otherwise the user's own Docker setup.
+/// Every docker command of the backend is made here (terminals.rs sets the same variable on its PTY command).
+pub fn docker_command() -> Command {
+    let mut c = Command::new("docker");
+    if let Some(h) = crate::vm::docker_host() {
+        c.env("DOCKER_HOST", h);
+    }
+    c
+}
+
 pub async fn docker_timeout(args: &[&str], secs: u64) -> Result<String, String> {
-    let out = Command::new("docker").args(args).stdin(Stdio::null()).kill_on_drop(true).output();
+    let out = docker_command().args(args).stdin(Stdio::null()).kill_on_drop(true).output();
     let out = tokio::time::timeout(Duration::from_secs(secs), out)
         .await
         .map_err(|_| format!("docker {} timed out", args.first().unwrap_or(&"")))?
@@ -48,9 +58,16 @@ pub async fn health() -> Value {
     }
     .await;
     if let Err(e) = r {
+        let e = match crate::vm::profile() {
+            Some(p) if !docker_ok => format!("The DeviceDock VM (colima profile {p}) is not running; start DeviceDock again. {e}"),
+            _ => e,
+        };
         error = Some(e.chars().take(350).collect::<String>());
     }
     let mut v = json!({"docker": docker_ok, "container": container, "agent": agent});
+    if let Some(p) = crate::vm::profile() {
+        v["vm"] = json!(p);
+    }
     if let Some(e) = error {
         v["error"] = json!(e);
     }
@@ -139,7 +156,22 @@ pub async fn start_sandbox() -> Result<(), String> {
             t
         }
     };
-    if sandbox_exists().await? {
+    // The dedicated VM, when on (vm.rs): started, or restarted when the shared folders changed.
+    crate::vm::ensure(false).await?;
+    let mut exists = sandbox_exists().await?;
+    if exists && crate::vm::profile().is_some() {
+        // That VM mounts only the current shared folders, so a container made for another list would not start
+        // there: it is made again, which keeps the volumes, as `rs` does.
+        verify_managed().await?;
+        let label = docker(&["inspect", "--format", &format!("{{{{index .Config.Labels \"{}\"}}}}", crate::shares::LABEL), CONTAINER]).await?;
+        let label = if label.is_empty() || label == "<no value>" { "[]".to_string() } else { label };
+        let spec = crate::shares::Rules::from_env().map(|r| crate::shares::spec(&r)).unwrap_or_else(|_| "[]".into());
+        if label != spec {
+            docker(&["rm", "-f", CONTAINER]).await?;
+            exists = false;
+        }
+    }
+    if exists {
         verify_managed().await?;
         docker(&["start", CONTAINER]).await?;
     } else {
@@ -181,7 +213,7 @@ pub async fn start_sandbox() -> Result<(), String> {
         docker(&args).await?;
     }
     // Send the token over stdin, never in command arguments or Docker environment metadata.
-    let mut p = Command::new("docker")
+    let mut p = docker_command()
         .args(["exec", "-i", CONTAINER, "sh", "-c", "umask 077; cat > /home/node/.bridge-token"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

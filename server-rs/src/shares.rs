@@ -94,10 +94,11 @@ impl Rules {
         if self.runtime.as_ref().is_some_and(|r| r.starts_with(canon)) {
             return Err("This folder contains DeviceDock itself and its secrets (.runtime). Share a folder that does not include it.".into());
         }
-        // Docker's --mount value is comma separated; refuse rather than risk a misparsed mount.
+        // Docker's --mount value is comma separated, and Colima's (the dedicated VM, vm.rs) colon separated; refuse
+        // rather than risk a misparsed mount.
         let s = canon.to_string_lossy();
-        if s.contains(',') || s.contains('"') || s.chars().any(char::is_control) {
-            return Err("Folder names with commas, quotes or control characters cannot be shared.".into());
+        if s.contains(',') || s.contains(':') || s.contains('"') || s.chars().any(char::is_control) {
+            return Err("Folder names with commas, colons, quotes or control characters cannot be shared.".into());
         }
         Ok(())
     }
@@ -190,6 +191,11 @@ fn mountable(rules: &Rules, shares: &[Share]) -> Vec<(Share, String)> {
         .filter(|(s, _)| problem(rules, s).is_none())
         .map(|(s, n)| (s.clone(), n))
         .collect()
+}
+
+/// The folders to mount now with their read-only flag: what the dedicated VM (vm.rs) must carry.
+pub fn mountable_paths(rules: &Rules) -> Vec<(PathBuf, bool)> {
+    mountable(rules, &load()).into_iter().map(|(s, _)| (s.path, s.readonly)).collect()
 }
 
 fn problem(rules: &Rules, s: &Share) -> Option<String> {
@@ -300,7 +306,7 @@ mod tests {
 
     fn fake_home() -> (PathBuf, Rules) {
         let base = std::env::temp_dir().join(format!("dd-shares-{}", crate::sandbox::random_hex()));
-        for d in ["work/proj", "work/other", ".ssh", "Library/Keys", "dock/.runtime", "work/proj/.git", "a,b"] {
+        for d in ["work/proj", "work/other", ".ssh", "Library/Keys", "dock/.runtime", "work/proj/.git", "a,b", "c:d"] {
             std::fs::create_dir_all(base.join(d)).unwrap();
         }
         std::fs::write(base.join("file.txt"), "x").unwrap();
@@ -334,6 +340,7 @@ mod tests {
         no("/tmp", "Only folders inside");
         no("work/proj", "full path");
         no("~/a,b", "commas");
+        no("~/c:d", "colons");
         std::fs::remove_dir_all(base).ok();
     }
 
@@ -349,7 +356,7 @@ mod tests {
         let (base, r) = fake_home();
         let v = browse(&r, None).unwrap();
         let names: Vec<&str> = v["dirs"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["a,b", "dock", "work"]);
+        assert_eq!(names, ["a,b", "c:d", "dock", "work"]);
         assert_eq!(v["shareable"], false);
         assert!(v["parent"].is_null());
         let w = browse(&r, Some("~/work")).unwrap();

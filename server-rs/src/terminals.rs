@@ -79,6 +79,9 @@ impl Terminals {
             cmd.args(["exec", "-it", "-e", "LANG=C.UTF-8", "-e", "COLORTERM=truecolor", "-w", "/workspace", CONTAINER]);
             cmd.args(command(kind));
             cmd.env("TERM", "xterm-256color");
+            if let Some(h) = crate::vm::docker_host() {
+                cmd.env("DOCKER_HOST", h);
+            }
             let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
             drop(pair.slave);
             let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
